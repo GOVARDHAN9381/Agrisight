@@ -30,7 +30,13 @@ export default function AdvisoryChat() {
 
   const quickQs = [
     t('chat.q1'), t('chat.q2'), t('chat.q3'), t('chat.q4'), t('chat.q5'), t('chat.q6'),
-    "What's the current market price trend for rice in nearby mandis?",
+    // Market price quick-presets
+    "What's the current market price for rice in nearby mandis?",
+    "Show 7-day price trend for rice in nearby mandis.",
+    "Compare current market prices for rice and maize in nearby mandis.",
+    "Which mandi has the highest price for tomatoes today?",
+    "List average mandi prices for onions in my state last week.",
+    // Agronomy / analytics presets
     "How do I compute NDVI from drone imagery and what thresholds indicate stress?",
     "How many hours of light do tomato seedlings need in a greenhouse?",
   ]
