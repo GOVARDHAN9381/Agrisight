@@ -1,0 +1,41 @@
+# Render deployment configuration for AgriSight
+# Defines three services: frontend (Static Site), vector-server (Docker), trace-service (Docker)
+# After pushing this file, you can import the repository into Render and it will detect the services.
+
+services:
+  - type: static_site
+    name: agrisight-frontend
+    branch: agents/vector-ai-database-integration
+    buildCommand: "yarn build"
+    publishPath: "dist"
+    env: {}
+
+  - type: web
+    name: agrisight-vector-server
+    branch: agents/vector-ai-database-integration
+    env: docker
+    dockerfilePath: rag/Dockerfile
+    plan: starter
+    envVars:
+      - key: RAG_KNOWLEDGE_DIR
+        value: "/srv/knowledge"
+      - key: RAG_VECTOR_STORE_DIR
+        value: "/srv/vector_store"
+      - key: RAG_VECTOR_SERVER_PORT
+        value: "8002"
+    mountDirectories:
+      - path: /srv
+        volumeName: agrisight-vector-storage
+
+  - type: web
+    name: agrisight-trace-service
+    branch: agents/vector-ai-database-integration
+    env: docker
+    dockerfilePath: trace-service/Dockerfile
+    plan: starter
+    envVars:
+      - key: TRACE_DB_PATH
+        value: "/data/traces.sqlite3"
+    mountDirectories:
+      - path: /data
+        volumeName: agrisight-trace-storage
