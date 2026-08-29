@@ -28,7 +28,12 @@ export default function AdvisoryChat() {
   const recRef = useRef(null)
   const fileRef = useRef(null)
 
-  const quickQs = [t('chat.q1'), t('chat.q2'), t('chat.q3'), t('chat.q4'), t('chat.q5'), t('chat.q6')]
+  const quickQs = [
+    t('chat.q1'), t('chat.q2'), t('chat.q3'), t('chat.q4'), t('chat.q5'), t('chat.q6'),
+    "What's the current market price trend for rice in nearby mandis?",
+    "How do I compute NDVI from drone imagery and what thresholds indicate stress?",
+    "How many hours of light do tomato seedlings need in a greenhouse?",
+  ]
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages])
 

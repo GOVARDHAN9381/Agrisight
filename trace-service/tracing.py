@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import json
 import sqlite3
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 # ── Storage path (mounted Docker volume at /data) ──────
-DB_PATH = Path("/data/traces.db")
+DB_PATH = Path(os.environ.get('TRACE_DB_PATH', '/data/traces.db'))
 
 
 # ── Data model ─────────────────────────────────────────
