@@ -12,6 +12,11 @@ define('DB_PORT', 3306);
 define('OLLAMA_URL', 'http://127.0.0.1:11434');
 define('OLLAMA_MODEL', 'gemma4:latest');
 
+// Trace AI microservice (docker-compose, port 8001)
+// PHP fires a non-blocking POST here after every AI call.
+// If the service is down the app keeps working — resilience first.
+define('TRACE_SERVICE_URL', 'http://localhost:8001');
+
 // AI Orchestrator configuration
 define('AI_MODELS', 'gemma3:4b,gemma4:latest');  // Preference order (first available wins)
 define('AI_TIMEOUT_CHAT', 20);        // seconds for chat requests

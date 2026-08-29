@@ -121,17 +121,10 @@ class AIOrchestrator {
      */
     private function checkOllama() {
         $this->log('[OLLAMA] Checking availability at ' . OLLAMA_URL);
-        $ch = curl_init(OLLAMA_URL . '/api/tags');
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 5,
-            CURLOPT_CONNECTTIMEOUT => 3,
-            CURLOPT_SSL_VERIFYPEER => false,
-        ]);
-        $response = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-        curl_close($ch);
+        $res = $this->httpRequest(OLLAMA_URL . '/api/tags', 'GET', null, 5);
+        $code = $res['code'];
+        $response = $res['body'];
+        $error = $res['error'];
 
         if ($code === 200 && $response) {
             $this->ollamaReachable = true;
@@ -152,15 +145,9 @@ class AIOrchestrator {
         $this->log('[MODEL] Checking models: ' . AI_MODELS);
 
         // Get list of installed models from Ollama
-        $ch = curl_init(OLLAMA_URL . '/api/tags');
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 5,
-            CURLOPT_SSL_VERIFYPEER => false,
-        ]);
-        $response = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        $res = $this->httpRequest(OLLAMA_URL . '/api/tags', 'GET', null, 5);
+        $code = $res['code'];
+        $response = $res['body'];
 
         if ($code !== 200 || !$response) {
             return null;
@@ -275,14 +262,15 @@ class AIOrchestrator {
      * Chat with the AI assistant
      */
     public function chat($message, $history = [], $language = 'en', $context = []) {
-        $requestId = $this->generateRequestId();
+        $requestId  = $this->generateRequestId();
+        $startMs    = microtime(true) * 1000;
         $this->log("[AI] Chat request {$requestId}");
 
         if (!$this->ensureReady()) {
             return $this->unavailableResponse($requestId);
         }
 
-        $langName = $this->getLanguageName($language);
+        $langName     = $this->getLanguageName($language);
         $systemPrompt = $this->buildSystemPrompt($langName, $context);
 
         $messages = [['role' => 'system', 'content' => $systemPrompt]];
@@ -291,26 +279,29 @@ class AIOrchestrator {
         foreach (array_slice($history, -4) as $h) {
             $messages[] = ['role' => $h['role'] ?? 'user', 'content' => $h['content'] ?? ''];
         }
-
         $messages[] = ['role' => 'user', 'content' => $message];
 
-        $reply = $this->callWithRetry($messages, self::TIER_CHAT, [], AI_MAX_TOKENS_CHAT);
+        $reply     = $this->callWithRetry($messages, self::TIER_CHAT, [], AI_MAX_TOKENS_CHAT);
+        $latencyMs = microtime(true) * 1000 - $startMs;
 
         if ($reply === null) {
+            $this->sendTrace('chat', $message, '', $reply ?? '', $latencyMs, 'error');
             return [
-                'reply' => null,
-                'error' => 'AI service did not respond. Check /api/health.php for details.',
-                'offline' => true,
+                'reply'      => null,
+                'error'      => 'AI service did not respond. Check /api/health.php for details.',
+                'offline'    => true,
                 'request_id' => $requestId,
-                'ai_status' => $this->state,
+                'ai_status'  => $this->state,
             ];
         }
 
+        $this->sendTrace('chat', $message, $systemPrompt, $reply, $latencyMs);
+
         return [
-            'reply' => $reply,
+            'reply'      => $reply,
             'request_id' => $requestId,
-            'ai_status' => $this->state,
-            'model' => $this->activeModel,
+            'ai_status'  => $this->state,
+            'model'      => $this->activeModel,
         ];
     }
 
@@ -319,6 +310,7 @@ class AIOrchestrator {
      */
     public function analyzePlant($imageBase64, $message = '', $language = 'en', $context = []) {
         $requestId = $this->generateRequestId();
+        $startMs   = microtime(true) * 1000;
         $this->log("[AI] Vision request {$requestId}");
 
         if (!$this->ensureReady()) {
@@ -359,6 +351,9 @@ class AIOrchestrator {
         }
 
         // Attempt to parse structured JSON from response
+        $latencyMs = microtime(true) * 1000 - $startMs;
+        $this->sendTrace('vision', $message ?: 'image analysis', '', $reply, $latencyMs);
+
         $parsed = $this->parseStructuredJson($reply);
         if ($parsed) {
             $parsed['request_id'] = $requestId;
@@ -369,9 +364,9 @@ class AIOrchestrator {
 
         // Fallback: return raw reply
         return [
-            'reply' => $reply,
-            'request_id' => $requestId,
-            'ai_status' => $this->state,
+            'reply'        => $reply,
+            'request_id'   => $requestId,
+            'ai_status'    => $this->state,
             'ai_generated' => true,
         ];
     }
@@ -381,6 +376,7 @@ class AIOrchestrator {
      */
     public function generateBulletin($weatherData, $locationName, $language = 'en', $context = []) {
         $requestId = $this->generateRequestId();
+        $startMs   = microtime(true) * 1000;
         $this->log("[AI] Bulletin request {$requestId}");
 
         if (!$this->ensureReady()) {
@@ -401,11 +397,14 @@ class AIOrchestrator {
 
         $reply = $this->callWithRetry($messages, self::TIER_ANALYSIS, [], AI_MAX_TOKENS_ANALYSIS);
 
+        $latencyMs = microtime(true) * 1000 - $startMs;
+        $this->sendTrace('bulletin', "Location:{$locationName} {$weatherData}", '', $reply ?? '', $latencyMs, $reply ? 'ok' : 'error');
+
         return [
-            'bulletin' => $reply,
-            'offline' => ($reply === null),
-            'request_id' => $requestId,
-            'ai_status' => $this->state,
+            'bulletin'     => $reply,
+            'offline'      => ($reply === null),
+            'request_id'   => $requestId,
+            'ai_status'    => $this->state,
             'ai_generated' => true,
         ];
     }
@@ -415,6 +414,7 @@ class AIOrchestrator {
      */
     public function suggestCrops($soil, $season, $locationName, $language = 'en', $context = []) {
         $requestId = $this->generateRequestId();
+        $startMs   = microtime(true) * 1000;
         $this->log("[AI] Suitability request {$requestId}");
 
         if (!$this->ensureReady()) {
@@ -435,11 +435,14 @@ class AIOrchestrator {
 
         $reply = $this->callWithRetry($messages, self::TIER_ANALYSIS, [], AI_MAX_TOKENS_ANALYSIS);
 
+        $latencyMs = microtime(true) * 1000 - $startMs;
+        $this->sendTrace('suit', "soil:{$soil} season:{$season} loc:{$locationName}", '', $reply ?? '', $latencyMs, $reply ? 'ok' : 'error');
+
         return [
-            'suggestions' => $reply,
-            'offline' => ($reply === null),
-            'request_id' => $requestId,
-            'ai_status' => $this->state,
+            'suggestions'  => $reply,
+            'offline'      => ($reply === null),
+            'request_id'   => $requestId,
+            'ai_status'    => $this->state,
             'ai_generated' => true,
         ];
     }
@@ -449,6 +452,7 @@ class AIOrchestrator {
      */
     public function explainData($data, $language = 'en', $context = []) {
         $requestId = $this->generateRequestId();
+        $startMs   = microtime(true) * 1000;
         $this->log("[AI] Explain request {$requestId}");
 
         if (!$this->ensureReady()) {
@@ -468,14 +472,18 @@ class AIOrchestrator {
 
         $reply = $this->callWithRetry($messages, self::TIER_ANALYSIS, [], AI_MAX_TOKENS_ANALYSIS);
 
+        $latencyMs = microtime(true) * 1000 - $startMs;
+        $this->sendTrace('explain', $data, '', $reply ?? '', $latencyMs, $reply ? 'ok' : 'error');
+
         return [
-            'explanation' => $reply,
-            'offline' => ($reply === null),
-            'request_id' => $requestId,
-            'ai_status' => $this->state,
+            'explanation'  => $reply,
+            'offline'      => ($reply === null),
+            'request_id'   => $requestId,
+            'ai_status'    => $this->state,
             'ai_generated' => true,
         ];
     }
+
 
     // ═══════════════════════════════════════════════════
     // CORE REQUEST ENGINE
@@ -532,21 +540,10 @@ class AIOrchestrator {
             $data['messages'][$lastIdx]['images'] = $images;
         }
 
-        $ch = curl_init(OLLAMA_URL . '/api/chat');
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($data),
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
-            CURLOPT_TIMEOUT => $timeout,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_SSL_VERIFYPEER => false,
-        ]);
-
-        $response = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $curlError = curl_error($ch);
-        curl_close($ch);
+        $res = $this->httpRequest(OLLAMA_URL . '/api/chat', 'POST', $data, $timeout);
+        $code = $res['code'];
+        $response = $res['body'];
+        $curlError = $res['error'];
 
         if ($code !== 200 || !$response) {
             $this->log("[OLLAMA] Request failed: HTTP {$code}" . ($curlError ? " — {$curlError}" : ''));
@@ -740,6 +737,84 @@ class AIOrchestrator {
     }
 
     // ═══════════════════════════════════════════════════
+    // TRACING — fire-and-forget to Trace AI microservice
+    // ═══════════════════════════════════════════════════
+
+    /**
+     * Send one trace record to the Trace AI microservice.
+     * Uses a 1 s connect / 1 s total timeout — if the service is
+     * down or slow, this silently fails and the app keeps working.
+     */
+    private function sendTrace(
+        string $action,
+        string $query,
+        string $systemPrompt,
+        string $response,
+        float  $latencyMs,
+        string $status = 'ok'
+    ): void {
+        $traceData = [
+            'action'        => $action,
+            'query'         => substr($query, 0, 2000),       // cap at 2 KB
+            'model'         => $this->activeModel ?? 'unknown',
+            'response'      => substr($response, 0, 4000),    // cap at 4 KB
+            'latency_ms'    => round($latencyMs, 2),
+            'system_prompt' => substr($systemPrompt, 0, 1000),
+            'retrieved_json'=> '[]',
+            'status'        => $status,
+        ];
+
+        $this->httpRequest(TRACE_SERVICE_URL . '/trace', 'POST', $traceData, 1);
+    }
+
+    /**
+     * Universal HTTP Request helper — supports cURL when enabled or native PHP streams
+     */
+    private function httpRequest(string $url, string $method = 'GET', ?array $data = null, int $timeout = 5): array {
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            $opts = [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT        => $timeout,
+                CURLOPT_CONNECTTIMEOUT => min(3, $timeout),
+                CURLOPT_SSL_VERIFYPEER => false,
+            ];
+            if ($method === 'POST') {
+                $opts[CURLOPT_POST] = true;
+                $opts[CURLOPT_POSTFIELDS] = json_encode($data ?? []);
+                $opts[CURLOPT_HTTPHEADER] = ['Content-Type: application/json'];
+            }
+            curl_setopt_array($ch, $opts);
+            $body = @curl_exec($ch);
+            $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $error = curl_error($ch);
+            curl_close($ch);
+            return ['code' => (int)$code, 'body' => $body ?: null, 'error' => $error ?: null];
+        }
+
+        // Native PHP stream context fallback
+        $headers = "Content-Type: application/json\r\n";
+        $opts = [
+            'http' => [
+                'method'        => $method,
+                'header'        => $headers,
+                'content'       => ($method === 'POST' && $data !== null) ? json_encode($data) : null,
+                'ignore_errors' => true,
+                'timeout'       => $timeout,
+            ]
+        ];
+        $context = stream_context_create($opts);
+        $body = @file_get_contents($url, false, $context);
+        $code = 0;
+        $headers = function_exists('http_get_last_response_headers') ? http_get_last_response_headers() : ($http_response_header ?? []);
+        if (!empty($headers[0])) {
+            preg_match('/HTTP\/\S+\s+(\d+)/', $headers[0], $m);
+            $code = isset($m[1]) ? (int)$m[1] : ($body !== false ? 200 : 0);
+        }
+        return ['code' => $code, 'body' => $body ?: null, 'error' => $body === false ? 'Stream request failed' : null];
+    }
+
+    // ═══════════════════════════════════════════════════
     // LOGGING
     // ═══════════════════════════════════════════════════
 
@@ -771,3 +846,4 @@ class AIOrchestrator {
         return $this->activeModel;
     }
 }
+
