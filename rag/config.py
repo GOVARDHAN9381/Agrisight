@@ -16,8 +16,10 @@ SIMILARITY_THRESHOLD = float(os.environ.get("RAG_SIMILARITY_THRESHOLD", 0.35)) #
 DISTANCE_THRESHOLD = float(os.environ.get("RAG_DISTANCE_THRESHOLD", 0.70))    # Maximum distance
 
 # Server settings
-VECTOR_SERVER_PORT = int(os.environ.get("RAG_VECTOR_SERVER_PORT", 8001))
-VECTOR_SERVER_HOST = os.environ.get("RAG_VECTOR_SERVER_HOST", "127.0.0.1")
+# Prefer platform-provided PORT (e.g., Render) but fall back to RAG_VECTOR_SERVER_PORT
+VECTOR_SERVER_PORT = int(os.environ.get("PORT", os.environ.get("RAG_VECTOR_SERVER_PORT", 8001)))
+# Listen on all interfaces in container environments
+VECTOR_SERVER_HOST = os.environ.get("RAG_VECTOR_SERVER_HOST", "0.0.0.0")
 
 # Ollama settings
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
