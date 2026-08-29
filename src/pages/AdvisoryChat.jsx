@@ -92,6 +92,28 @@ export default function AdvisoryChat() {
         }
       }
 
+      // Attempt RAG retrieval from local vector server and append to context
+      try {
+        const rv = await fetch('http://127.0.0.1:8002/retrieve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: text, top_k: 5 }),
+        })
+        if (rv.ok) {
+          const jr = await rv.json()
+          const chunks = jr.retrieved_chunks || []
+          if (chunks.length > 0) {
+            // Attach raw retrieved JSON for Trace and logging
+            aiContext = { ...aiContext, rag_retrieved: chunks }
+            // Append a concise prompt fragment with retrieved topics and short texts
+            const frag = chunks.map(c => `${c.topic}: ${c.text.slice(0, 250)}`).join('\n\n')
+            aiContext.knowledge_graph = (aiContext.knowledge_graph || '') + '\n\nRetrieved:\n' + frag
+          }
+        }
+      } catch (e) {
+        console.warn('RAG retrieval failed', e)
+      }
+
       const history = messages.slice(-6).map(m => ({ role: m.role, content: m.content }))
 
       let data
