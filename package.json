@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "lint": "oxlint",
-    "preview": "vite preview"
-  },
+      "start": "vite preview --port $PORT",
+      "lint": "oxlint",
+      "preview": "vite preview"
+    },
+
   "dependencies": {
     "@react-leaflet/core": "^3.0.0",
     "@turf/turf": "^7.4.0",
