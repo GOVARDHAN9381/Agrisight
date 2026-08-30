@@ -10,6 +10,7 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    allowedHosts: true,
     proxy: {
       '/ollama': {
         target: 'http://127.0.0.1:11434',
@@ -38,6 +39,9 @@ export default defineConfig({
         },
       },
     },
+  },
+  preview: {
+    allowedHosts: true,
   },
   build: {
     outDir: 'dist',
