@@ -98,20 +98,36 @@ export default function AdvisoryChat() {
         }
       }
 
-      // Attempt RAG retrieval from local vector server and append to context
+      // Attempt RAG retrieval from the active vector server and append to context.
+      // The local vector service runs on 8001; the Gemini helper uses 8002, so we
+      // must not hardcode the wrong port or the chatbot will silently fall back to
+      // generic canned responses.
       try {
-        const rv = await fetch('http://127.0.0.1:8002/retrieve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: text, top_k: 5 }),
-        })
-        if (rv.ok) {
+        const retrieveUrls = [
+          'http://127.0.0.1:8001/retrieve',
+          'http://127.0.0.1:8002/retrieve',
+          '/retrieve',
+        ]
+
+        let rv = null
+        for (const url of retrieveUrls) {
+          try {
+            rv = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ query: text, top_k: 5 }),
+            })
+            if (rv.ok) break
+          } catch (e) {
+            // Try the next endpoint if this one is not available.
+          }
+        }
+
+        if (rv && rv.ok) {
           const jr = await rv.json()
           const chunks = jr.retrieved_chunks || []
           if (chunks.length > 0) {
-            // Attach raw retrieved JSON for Trace and logging
             aiContext = { ...aiContext, rag_retrieved: chunks }
-            // Append a concise prompt fragment with retrieved topics and short texts
             const frag = chunks.map(c => `${c.topic}: ${c.text.slice(0, 250)}`).join('\n\n')
             aiContext.knowledge_graph = (aiContext.knowledge_graph || '') + '\n\nRetrieved:\n' + frag
           }
