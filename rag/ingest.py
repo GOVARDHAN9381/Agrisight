@@ -45,6 +45,21 @@ def chunk_document(file_path, content):
     else:
         clean_source = os.path.basename(file_path)
 
+    # Try to extract structured metadata from filename for better retrieval
+    extra_meta = {}
+    fname = os.path.basename(file_path)
+    # market_kurnool_rice_2026-08-26.md
+    m = re.match(r"market_([^_]+)_([^_]+)_(\d{4}-\d{2}-\d{2})", fname, re.I)
+    if m:
+        extra_meta['mandi'] = m.group(1)
+        extra_meta['commodity'] = m.group(2)
+        extra_meta['snapshot_date'] = m.group(3)
+    # ndvi_field_001_44.md
+    n = re.match(r"ndvi_field_([0-9A-Za-z_-]+)_(\d+)", fname, re.I)
+    if n:
+        extra_meta['field_id'] = f"FIELD-{n.group(1)}"
+        extra_meta['ndvi_mean_pct'] = int(n.group(2))
+
     for section in sections:
         trimmed = section.strip()
         if not trimmed:
@@ -65,14 +80,20 @@ def chunk_document(file_path, content):
         chunk_idx += 1
         chunk_id = f"{clean_source}#chunk_{chunk_idx}"
 
-        chunks.append({
+        chunk = {
             "id": chunk_id,
             "source": clean_source,
             "category": category,
             "crop": crop,
             "topic": topic,
             "text": f"{topic}: {text}" if topic != "General" else text,
-        })
+        }
+
+        # merge extra metadata if present
+        if extra_meta:
+            chunk.update(extra_meta)
+
+        chunks.append(chunk)
 
     return chunks
 
@@ -149,15 +170,20 @@ def ingest_to_chromadb(documents_count, chunks):
 
     ids = [c["id"] for c in chunks]
     documents = [c["text"] for c in chunks]
-    metadatas = [
-        {
-            "source": c["source"],
-            "category": c["category"],
-            "crop": c["crop"],
-            "topic": c["topic"],
+    # Include any additional metadata discovered during chunking (mandi, commodity, field_id, snapshot_date, ndvi_mean_pct)
+    metadatas = []
+    for c in chunks:
+        md = {
+            "source": c.get("source"),
+            "category": c.get("category"),
+            "crop": c.get("crop"),
+            "topic": c.get("topic"),
         }
-        for c in chunks
-    ]
+        # copy any extra keys
+        for key in ['mandi', 'commodity', 'snapshot_date', 'field_id', 'ndvi_mean_pct']:
+            if key in c:
+                md[key] = c[key]
+        metadatas.append(md)
 
     print(f"Generating embeddings and indexing {len(chunks)} chunks into ChromaDB...")
     collection.add(

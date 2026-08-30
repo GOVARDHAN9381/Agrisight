@@ -34,3 +34,11 @@ __pycache__/
 .pytest_cache/
 rag/vector_store/
 
+# Vector stores and heavy binary artifacts
+rag/vector_store/
+ai-service/*.pt
+ai-service/*.bin
+
+# Dev artifacts
+export_traces_redact.json
+

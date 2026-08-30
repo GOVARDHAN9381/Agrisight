@@ -128,6 +128,56 @@ def health():
         )
 
 
+# ── GET /export-traces ──────────────────────────────────
+@app.get("/export-traces")
+def export_traces(
+    limit: int = Query(default=500, ge=1, le=5000),
+    offset: int = Query(default=0, ge=0),
+    action: Optional[str] = Query(default=None),
+    scrub_level: str = Query(default="redact"),  # redact | hash
+):
+    """
+    Export traces for submission (Trace Commons / audits).
+
+    scrub_level:
+      - redact => replace potentially sensitive fields with "[REDACTED]"
+      - hash   => return SHA256 hex of sensitive fields (non-reversible but allows integrity checks)
+
+    Returns a JSON array of scrubbed trace objects.
+    """
+    import hashlib
+
+    def _hash(s: str) -> str:
+        return hashlib.sha256(s.encode('utf-8')).hexdigest()
+
+    def _scrub_text(text: str) -> str:
+        if not text:
+            return text
+        if scrub_level == 'hash':
+            return _hash(text)
+        # default: redact
+        return "[REDACTED]"
+
+    traces = db.list_traces(limit=limit, offset=offset, action=action)
+    scrubbed = []
+    for t in traces:
+        scrubbed.append({
+            "id": t.get("id"),
+            "created_at": t.get("created_at"),
+            "action": t.get("action"),
+            "model": t.get("model"),
+            "latency_ms": t.get("latency_ms"),
+            "status": t.get("status"),
+            # Sensitive fields are either redacted or hashed
+            "query": _scrub_text(t.get("query", "")),
+            "response": _scrub_text(t.get("response", "")),
+            "system_prompt": _scrub_text(t.get("system_prompt", "")),
+            "retrieved_json": _scrub_text(t.get("retrieved_json", "")),
+        })
+
+    return {"count": len(scrubbed), "traces": scrubbed}
+
+
 # ═══════════════════════════════════════════════════════
 # LIVE DASHBOARD — GET /traces-ui
 # ═══════════════════════════════════════════════════════

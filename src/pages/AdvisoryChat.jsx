@@ -28,7 +28,18 @@ export default function AdvisoryChat() {
   const recRef = useRef(null)
   const fileRef = useRef(null)
 
-  const quickQs = [t('chat.q1'), t('chat.q2'), t('chat.q3'), t('chat.q4'), t('chat.q5'), t('chat.q6')]
+  const quickQs = [
+    t('chat.q1'), t('chat.q2'), t('chat.q3'), t('chat.q4'), t('chat.q5'), t('chat.q6'),
+    // Market price quick-presets
+    "What's the current market price for rice in nearby mandis?",
+    "Show 7-day price trend for rice in nearby mandis.",
+    "Compare current market prices for rice and maize in nearby mandis.",
+    "Which mandi has the highest price for tomatoes today?",
+    "List average mandi prices for onions in my state last week.",
+    // Agronomy / analytics presets
+    "How do I compute NDVI from drone imagery and what thresholds indicate stress?",
+    "How many hours of light do tomato seedlings need in a greenhouse?",
+  ]
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages])
 
@@ -85,6 +96,28 @@ export default function AdvisoryChat() {
           weather: graphCtx.weather?.current || '',
           knowledge_graph: contextToPromptString(graphCtx),
         }
+      }
+
+      // Attempt RAG retrieval from local vector server and append to context
+      try {
+        const rv = await fetch('http://127.0.0.1:8002/retrieve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: text, top_k: 5 }),
+        })
+        if (rv.ok) {
+          const jr = await rv.json()
+          const chunks = jr.retrieved_chunks || []
+          if (chunks.length > 0) {
+            // Attach raw retrieved JSON for Trace and logging
+            aiContext = { ...aiContext, rag_retrieved: chunks }
+            // Append a concise prompt fragment with retrieved topics and short texts
+            const frag = chunks.map(c => `${c.topic}: ${c.text.slice(0, 250)}`).join('\n\n')
+            aiContext.knowledge_graph = (aiContext.knowledge_graph || '') + '\n\nRetrieved:\n' + frag
+          }
+        }
+      } catch (e) {
+        console.warn('RAG retrieval failed', e)
       }
 
       const history = messages.slice(-6).map(m => ({ role: m.role, content: m.content }))

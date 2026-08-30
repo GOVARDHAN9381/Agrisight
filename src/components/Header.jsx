@@ -28,6 +28,7 @@ const SECONDARY_NAV = [
   { path: '/impact', icon: Heart, key: 'nav.impact' },
   { path: '/notifications', icon: Bell, key: 'nav.notifications' },
   { path: '/profile', icon: User, key: 'nav.profile' },
+  { path: '/dev-portfolio', icon: Activity, key: 'Dev Portfolio' },
 ]
 
 export default function Header() {
