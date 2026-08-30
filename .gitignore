@@ -32,4 +32,5 @@ __pycache__/
 *$py.class
 *.sqlite3
 .pytest_cache/
+rag/vector_store/
 

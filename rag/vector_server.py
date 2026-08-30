@@ -13,9 +13,10 @@ from rag.config import (
     COLLECTION_NAME,
     DEFAULT_TOP_K,
     SIMILARITY_THRESHOLD,
+    KNOWLEDGE_DIR,
 )
 from rag.retriever import VectorRetriever
-from rag.ingest import load_and_chunk_all_documents, ingest_to_chromadb, KNOWLEDGE_DIR
+from rag.ingest import load_and_chunk_all_documents, ingest_to_chromadb
 
 # Global retriever instance
 retriever_instance = None

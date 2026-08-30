@@ -98,17 +98,37 @@ def load_and_chunk_all_documents(knowledge_dir):
 
     return doc_count, all_chunks
 
+class _LocalSentenceTransformerEF:
+    """
+    Offline embedding function wrapper around the locally-cached
+    sentence-transformers all-MiniLM-L6-v2 model.
+    Avoids any network calls that DefaultEmbeddingFunction triggers.
+    """
+    def __init__(self, model_name=EMBEDDING_MODEL):
+        from sentence_transformers import SentenceTransformer
+        print(f"[Ingestor] Loading local embedding model: '{model_name}' ...")
+        self._model = SentenceTransformer(model_name)
+        print("[Ingestor] Embedding model ready")
+
+    def __call__(self, input):  # noqa: A002
+        embeddings = self._model.encode(
+            list(input),
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
+        return embeddings.tolist()
+
+
 def ingest_to_chromadb(documents_count, chunks):
     import chromadb
-    from chromadb.utils import embedding_functions
 
     os.makedirs(VECTOR_STORE_DIR, exist_ok=True)
     print(f"Initializing ChromaDB persistent client at: {VECTOR_STORE_DIR}")
 
     client = chromadb.PersistentClient(path=VECTOR_STORE_DIR)
 
-    # Use standard default embedding function (ONNX MiniLM-L6-v2)
-    default_ef = embedding_functions.DefaultEmbeddingFunction()
+    # Use the locally cached sentence-transformers model (no download needed)
+    local_ef = _LocalSentenceTransformerEF(EMBEDDING_MODEL)
 
     # Recreate collection cleanly on ingestion rebuild
     try:
@@ -119,7 +139,7 @@ def ingest_to_chromadb(documents_count, chunks):
 
     collection = client.create_collection(
         name=COLLECTION_NAME,
-        embedding_function=default_ef,
+        embedding_function=local_ef,
         metadata={"hnsw:space": "cosine"},
     )
 

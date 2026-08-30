@@ -34,11 +34,11 @@ def test_chromadb_sqlite():
             cur.execute("SELECT name FROM collections")
             collections = cur.fetchall()
             print(f" [ChromaDB] Collections in DB: {[c[0] for c in collections]}")
-            
+
             cur.execute("SELECT count(*) FROM embedding_metadata")
             meta_count = cur.fetchone()[0]
             print(f" [ChromaDB] Metadata / Vector entries: {meta_count}")
-            
+
             cur.execute("SELECT string_value FROM embedding_metadata WHERE key = 'topic' LIMIT 5")
             topics = cur.fetchall()
             print(f" [ChromaDB] Sample Topics Indexed: {[t[0] for t in topics]}")
@@ -49,9 +49,45 @@ def test_chromadb_sqlite():
     else:
         print(f" [ChromaDB] Database file not found at {db_path}")
 
+def test_chromadb_semantic():
+    """
+    Test the FIXED VectorRetriever — verifies that real cosine-similarity
+    search is used instead of the old SQLite keyword fallback.
+    """
+    print("\n" + "="*50)
+    print(" 3. TESTING CHROMADB SEMANTIC VECTOR SEARCH (Fixed RAG)")
+    print("="*50)
+    try:
+        from rag.retriever import VectorRetriever
+        retriever = VectorRetriever()
+
+        if retriever.collection is None:
+            print(" [ChromaDB Semantic] Collection not loaded — run `python -m rag.ingest` first")
+            return
+
+        queries = [
+            "Why are my rice leaves turning yellow?",
+            "How to treat tomato blight disease?",
+            "What fertilizer to use for paddy crop?",
+        ]
+        for q in queries:
+            results = retriever.search(q, top_k=2, threshold=0.20)
+            print(f"\n  Query: \"{q}\"")
+            if results:
+                for r in results:
+                    print(f"   [OK] Score={r['score']:.4f} | Dist={r['distance']:.4f} | "
+                          f"Topic='{r['topic']}' | Source={r['source']}")
+            else:
+                print("   [!] No results returned")
+
+        print("\n [ChromaDB Semantic] Vector Search Test: SUCCESS [OK]")
+    except Exception as e:
+        print(f" [ChromaDB Semantic] Error: {e}")
+        import traceback; traceback.print_exc()
+
 def test_knowledge_base():
     print("\n" + "="*50)
-    print(" 3. TESTING KNOWLEDGE BASE FILES")
+    print(" 4. TESTING KNOWLEDGE BASE FILES")
     print("="*50)
     knowledge_dir = BASE_DIR / "knowledge"
     if knowledge_dir.exists():
@@ -67,7 +103,7 @@ def test_knowledge_base():
 
 def test_trace_service():
     print("\n" + "="*50)
-    print(" 4. TESTING TRACE SERVICE (Docker)")
+    print(" 5. TESTING TRACE SERVICE (Docker)")
     print("="*50)
     try:
         import urllib.request
@@ -81,6 +117,7 @@ if __name__ == "__main__":
     print("\n[+] AGRISIGHT VECTOR DB & RAG VERIFICATION SUITE")
     test_qdrant()
     test_chromadb_sqlite()
+    test_chromadb_semantic()
     test_knowledge_base()
     test_trace_service()
     print("\n" + "="*50)

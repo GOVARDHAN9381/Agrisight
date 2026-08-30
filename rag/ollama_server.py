@@ -1,6 +1,7 @@
 import json
 import re
 import sys
+import datetime
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -16,6 +17,145 @@ def get_retriever():
     if retriever_instance is None:
         retriever_instance = VectorRetriever()
     return retriever_instance
+
+def get_current_season_info():
+    """
+    Analyze current calendar month and return Indian agricultural season context.
+    """
+    now = datetime.datetime.now()
+    month = now.month
+    month_name = now.strftime("%B")
+    
+    if month in [6, 7]:
+        season = "Kharif (Monsoon Sowing)"
+        phase = "Sowing & Early Vegetative Growth"
+        crops = "Paddy (Rice), Cotton, Soybean, Maize, Groundnut, Pigeon Pea (Tur/Arhar)."
+        action = "Apply basal NPK fertilizers (DAP + MOP); ensure proper weed and water control."
+    elif month in [8, 9]:
+        season = "Kharif (Monsoon Mid-Stage & Rabi Prep)"
+        phase = "Tillering / Flowering of Kharif Crops & Land Prep for Rabi"
+        crops = (
+            "**Standing Crops:** Paddy, Cotton, Soybean, Maize.\n"
+            "• **Short-Window Crops to Sow Now:** Green Gram (Moong), Black Gram (Urad), Green Fodder, Early Tomato/Cauliflower.\n"
+            "• **Upcoming Rabi Crops (Oct–Nov):** Wheat, Mustard, Gram (Chickpea/Chana), Potato, Peas, Winter Vegetables."
+        )
+        action = "Top-dress Urea/Potash on standing crops; arrange certified seeds and basal fertilizers for Rabi season."
+    elif month in [10, 11, 12]:
+        season = "Rabi (Winter Sowing)"
+        phase = "Main Winter Sowing & Crown Root Initiation (CRI)"
+        crops = "Wheat, Mustard, Chickpea (Gram), Barley, Potato, Peas, Lentil, Winter Vegetables."
+        action = "Sow Wheat with 120:60:40 NPK kg/ha; provide first irrigation at 21 DAS (CRI stage)."
+    elif month in [1, 2, 3]:
+        season = "Rabi (Late Winter / Grain Filling) & Zaid Prep"
+        phase = "Rabi Maturation & Harvesting"
+        crops = "Protect Wheat from Yellow Rust; prepare for summer Zaid crops (Watermelon, Cucumber, Summer Moong)."
+        action = "Cease irrigation 10 days before harvesting; plan Zaid pulse catch crop."
+    else: # 4, 5
+        season = "Zaid (Summer Season)"
+        phase = "Summer Vegetables & Pre-Kharif Land Preparation"
+        crops = "Watermelon, Muskmelon, Cucumber, Bottle Gourd, Okra (Bhindi), Summer Moong, Fodder Sorghum."
+        action = "Use drip/sprinkler irrigation; perform deep summer plowing to destroy soil pests."
+
+    return {
+        "month": month_name,
+        "season": season,
+        "phase": phase,
+        "crops": crops,
+        "action": action
+    }
+
+def extract_direct_answer(user_query, chunks):
+    """
+    Intelligently extract the most relevant, direct actionable answer
+    from the retrieved knowledge base chunks rather than dumping raw paragraphs.
+    """
+    q = user_query.lower()
+    
+    # 1. Seasonal Question Handling
+    if any(k in q for k in ['season', 'what to plant', 'what should i plant', 'what should i grow', 'which crop', 'time to sow', 'august', 'september', 'october']):
+        s = get_current_season_info()
+        return (
+            f"🌾 **Seasonal Crop Advisory ({s['month']} — {s['season']})**\n\n"
+            f"**Current Crop Recommendations:**\n{s['crops']}\n\n"
+            f"**Recommended Field Actions:**\n{s['action']}\n\n"
+            f"💡 *Tip: Choose high-yielding certified seeds suited to your soil (Heavy clay for Rice; Loam for Wheat/Mustard; Light loam for Vegetables).*"
+        )
+
+    # 2. Disease / Symptoms / Pest Treatment Question Handling
+    if any(k in q for k in ['disease', 'yellow', 'blight', 'rust', 'pest', 'worm', 'borer', 'treat', 'cure', 'control', 'spray', 'symptom']):
+        for c in chunks:
+            text = c.get('text', '')
+            topic = c.get('topic', '')
+            
+            # Find specific management lines
+            lines = text.split('\n')
+            symptoms = [l.replace('- Symptoms:', '').strip() for l in lines if 'symptom' in l.lower()]
+            remedies = [l.replace('- Management:', '').replace('- Control:', '').strip() for l in lines if any(m in l.lower() for m in ['management', 'spray', 'control', 'apply'])]
+            
+            if remedies:
+                resp = f"🔬 **Diagnosis & Treatment Advisory: {topic}**\n\n"
+                if symptoms:
+                    resp += f"**Key Symptoms:** {symptoms[0]}\n\n"
+                resp += f"**Recommended Action & Chemical / Organic Treatment:**\n"
+                for r in remedies:
+                    resp += f"• {r}\n"
+                resp += f"\n*Source: {c.get('source', '').replace('knowledge/', '')} (Relevance: {c.get('score', 0):.1%})*"
+                return resp
+
+    # 3. Fertilizer / Nutrition Question Handling
+    if any(k in q for k in ['fertilizer', 'npk', 'urea', 'dap', 'nutrient', 'zinc', 'potash', 'dose']):
+        for c in chunks:
+            text = c.get('text', '')
+            if any(term in text.lower() for term in ['dose', 'kg/ha', 'schedule', 'application', 'zinc', 'urea']):
+                clean_lines = [l.strip() for l in text.split('\n') if l.strip() and not l.startswith('#')]
+                return (
+                    f"🌱 **Fertilizer & Nutrient Recommendation: {c.get('topic', '')}**\n\n"
+                    + "\n".join(clean_lines[:6]) + "\n\n"
+                    + f"*Source: {c.get('source', '').replace('knowledge/', '')} (Relevance: {c.get('score', 0):.1%})*"
+                )
+
+    # 4. Government Scheme / Insurance Handling
+    if any(k in q for k in ['scheme', 'insurance', 'pmfby', 'pm-kisan', 'kcc', 'subsidy', 'claim']):
+        for c in chunks:
+            text = c.get('text', '')
+            clean_lines = [l.strip() for l in text.split('\n') if l.strip() and not l.startswith('#')]
+            return (
+                f"🏛️ **Government Scheme & Insurance Guidance: {c.get('topic', '')}**\n\n"
+                + "\n".join(clean_lines[:6]) + "\n\n"
+                + f"*Source: {c.get('source', '').replace('knowledge/', '')} (Relevance: {c.get('score', 0):.1%})*"
+            )
+
+    # 5. Default high-precision synthesized summary from top chunks
+    top = chunks[0]
+    clean_lines = [l.strip() for l in top.get('text', '').split('\n') if l.strip() and not l.startswith('#')]
+    summary = "\n".join(clean_lines[:5])
+    return (
+        f"🌾 **Krishi Saarthi Verified Advisory: {top.get('topic', '')}**\n\n"
+        f"{summary}\n\n"
+        f"💡 *Source: {top.get('source', '').replace('knowledge/', '')} (Confidence: {top.get('score', 0):.1%})*"
+    )
+
+def synthesize_rag_response(user_query, retrieved_chunks):
+    """
+    Synthesize a direct, actionable answer to the user's specific question
+    based on the extracted intelligence from the vector database.
+    """
+    if not retrieved_chunks:
+        # Check if seasonal question can still be answered
+        if any(k in user_query.lower() for k in ['season', 'plant', 'grow', 'sow', 'august', 'september', 'crop']):
+            s = get_current_season_info()
+            return (
+                f"🌾 **Seasonal Advisory ({s['month']} — {s['season']})**\n\n"
+                f"**Crops to Plant / Manage Now:**\n{s['crops']}\n\n"
+                f"**Recommended Actions:** {s['action']}"
+            )
+        return (
+            f"🌾 **Krishi Saarthi Advisor**\n\n"
+            f"No direct knowledge base match was found for: *\"{user_query}\"*.\n\n"
+            f"Please check your question or consult your local block agriculture extension officer."
+        )
+
+    return extract_direct_answer(user_query, retrieved_chunks)
 
 class OllamaRequestHandler(BaseHTTPRequestHandler):
     def _send_json(self, data, code=200):
@@ -105,14 +245,8 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
                 }, ensure_ascii=False)
             else:
                 r = get_retriever()
-                results = r.search(user_msg, top_k=3, threshold=0.30)
-
-                if results:
-                    reply_content = "🌾 **Krishi Saarthi Advice** (Retrieved from ChromaDB Vector Knowledge Base):\n\n"
-                    for idx, res in enumerate(results, 1):
-                        reply_content += f"**{idx}. {res['topic']}**\n{res['text']}\n\n"
-                else:
-                    reply_content = f"🌾 **Krishi Saarthi Advice**:\nNo direct matching local knowledge records were found for query: \"{user_msg}\". Please consult your local Krishi Vigyan Kendra (KVK) officer for field inspection."
+                results = r.search(user_msg, top_k=3, threshold=0.25)
+                reply_content = synthesize_rag_response(user_msg, results)
 
             self._send_json({
                 'model': model,
