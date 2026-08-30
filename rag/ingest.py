@@ -14,86 +14,120 @@ from rag.config import (
     EMBEDDING_MODEL,
 )
 
-def infer_category(file_path):
-    normalized = str(file_path).replace("\\", "/").lower()
-    categories = ["crops", "diseases", "soil", "fertilizers", "irrigation", "pests", "government"]
-    for cat in categories:
-        if f"/{cat}/" in normalized:
+CROP_KEYWORDS = {
+    "rice": ["rice", "paddy", "oryza sativa", "khaira"],
+    "wheat": ["wheat", "triticum", "yellow rust", "stripe rust", "karnal bunt"],
+    "tomato": ["tomato", "lycopersicum", "early blight", "late blight", "leaf curl virus"],
+    "cotton": ["cotton", "gossypium", "bollworm", "pink bollworm", "whitefly"],
+    "maize": ["maize", "corn", "zea mays", "fall armyworm"],
+    "groundnut": ["groundnut", "peanut", "tikka disease"],
+    "mustard": ["mustard", "rapeseed", "brassica"],
+    "pulses": ["gram", "chana", "chickpea", "moong", "urad", "tur", "arhar", "lentil", "masoor"],
+}
+
+CATEGORY_KEYWORDS = {
+    "diseases": ["disease", "blight", "blast", "rust", "rot", "wilt", "canker", "virus", "symptom", "fungicide"],
+    "pests": ["pest", "borer", "bollworm", "whitefly", "aphid", "hopper", "caterpillar", "insecticide", "trap"],
+    "fertilizers": ["fertilizer", "npk", "urea", "dap", "mop", "nitrogen", "phosphorus", "potash", "zinc", "manure", "deficiency", "dose"],
+    "irrigation": ["irrigation", "water", "drip", "sprinkler", "moisture", "drainage", "awd", "flooding"],
+    "government": ["scheme", "pmfby", "pm-kisan", "insurance", "subsidy", "claim", "soil health card", "kcc"],
+    "crops": ["season", "plant", "sow", "variety", "hybrid", "spacing", "harvest", "yield", "kharif", "rabi", "zaid"],
+}
+
+def infer_crop(text, file_path=""):
+    combined = (str(file_path) + " " + text).lower()
+    for crop, kws in CROP_KEYWORDS.items():
+        if any(kw in combined for kw in kws):
+            return crop
+    return "general"
+
+def infer_category(text, file_path=""):
+    combined = (str(file_path) + " " + text).lower()
+    for cat, kws in CATEGORY_KEYWORDS.items():
+        if any(kw in combined for kw in kws):
             return cat
     return "general"
 
-def infer_crop(file_path, content):
-    path_lower = str(file_path).lower()
-    content_lower = content.lower()
-    if "rice" in path_lower or "rice cultivation" in content_lower or "oryza sativa" in content_lower:
-        return "rice"
-    if "tomato" in path_lower or "tomato cultivation" in content_lower or "lycopersicum" in content_lower:
-        return "tomato"
-    return "general"
-
 def chunk_document(file_path, content):
-    category = infer_category(file_path)
-    crop = infer_crop(file_path, content)
-    chunks = []
-
-    sections = re.split(r"(?=\n#{1,3}\s)", content)
-    chunk_idx = 0
-
+    """
+    Fine-grained semantic chunker:
+    - Splits by H1, H2, H3, and major list headings
+    - Filters out useless title-only / header-only chunks (< 60 chars)
+    - Injects document context & crop metadata into chunk text for maximum embedding precision
+    """
     rel_path = str(file_path).replace("\\", "/")
     if "knowledge/" in rel_path:
         clean_source = "knowledge/" + rel_path.split("knowledge/")[1]
     else:
         clean_source = os.path.basename(file_path)
 
-    # Try to extract structured metadata from filename for better retrieval
-    extra_meta = {}
-    fname = os.path.basename(file_path)
-    # market_kurnool_rice_2026-08-26.md
-    m = re.match(r"market_([^_]+)_([^_]+)_(\d{4}-\d{2}-\d{2})", fname, re.I)
-    if m:
-        extra_meta['mandi'] = m.group(1)
-        extra_meta['commodity'] = m.group(2)
-        extra_meta['snapshot_date'] = m.group(3)
-    # ndvi_field_001_44.md
-    n = re.match(r"ndvi_field_([0-9A-Za-z_-]+)_(\d+)", fname, re.I)
-    if n:
-        extra_meta['field_id'] = f"FIELD-{n.group(1)}"
-        extra_meta['ndvi_mean_pct'] = int(n.group(2))
+    # Split document by headers (# ## ###) or horizontal rules (---)
+    raw_sections = re.split(r"(?=\n#{1,3}\s|\n---+\n)", content)
+    chunks = []
+    chunk_idx = 0
 
-    for section in sections:
-        trimmed = section.strip()
+    doc_title = "Agricultural Guide"
+    m_title = re.search(r"^#\s+(.+)$", content, re.MULTILINE)
+    if m_title:
+        doc_title = m_title.group(1).strip()
+
+    for section in raw_sections:
+        trimmed = section.strip().lstrip("-").strip()
         if not trimmed:
             continue
 
-        topic = "General"
+        # Extract topic from header
+        topic = doc_title
         header_match = re.search(r"^#{1,3}\s+(.+)$", trimmed, re.MULTILINE)
         if header_match:
             topic = header_match.group(1).strip()
 
-        text = re.sub(r"^#{1,3}\s+.+$", "", trimmed, flags=re.MULTILINE).strip()
-        if not text:
-            text = trimmed
+        # Clean body text
+        body_text = re.sub(r"^#{1,3}\s+.+$", "", trimmed, flags=re.MULTILINE).strip()
 
-        if len(text) < 20:
+        # Check if section has sub-crops or sub-items (e.g. "1. **Paddy / Rice:** ... 2. **Wheat:**")
+        sub_items = re.split(r"(?=\n\d+\.\s+\*\*|\n-\s+\*\*)", body_text)
+        if len(sub_items) > 1 and len(body_text) > 250:
+            for sub in sub_items:
+                sub_clean = sub.strip()
+                if len(sub_clean) < 40:
+                    continue
+                chunk_idx += 1
+                
+                sub_crop = infer_crop(sub_clean, file_path)
+                sub_cat = infer_category(sub_clean, file_path)
+                
+                # Contextualized text with topic and crop for dense embedding
+                enriched_text = f"[{doc_title} > {topic}] ({sub_crop.upper()} | {sub_cat.upper()}):\n{sub_clean}"
+                
+                chunks.append({
+                    "id": f"{clean_source}#chunk_{chunk_idx}",
+                    "source": clean_source,
+                    "category": sub_cat,
+                    "crop": sub_crop,
+                    "topic": topic,
+                    "text": enriched_text,
+                })
+            continue
+
+        # Ignore tiny header-only snippets
+        if len(body_text) < 40:
             continue
 
         chunk_idx += 1
-        chunk_id = f"{clean_source}#chunk_{chunk_idx}"
+        crop = infer_crop(trimmed, file_path)
+        cat = infer_category(trimmed, file_path)
+        
+        enriched_text = f"[{doc_title} > {topic}] ({crop.upper()} | {cat.upper()}):\n{body_text}"
 
-        chunk = {
-            "id": chunk_id,
+        chunks.append({
+            "id": f"{clean_source}#chunk_{chunk_idx}",
             "source": clean_source,
-            "category": category,
+            "category": cat,
             "crop": crop,
             "topic": topic,
-            "text": f"{topic}: {text}" if topic != "General" else text,
-        }
-
-        # merge extra metadata if present
-        if extra_meta:
-            chunk.update(extra_meta)
-
-        chunks.append(chunk)
+            "text": enriched_text,
+        })
 
     return chunks
 
@@ -106,7 +140,7 @@ def load_and_chunk_all_documents(knowledge_dir):
         print(f"Error: Knowledge directory does not exist at {knowledge_dir}")
         return doc_count, all_chunks
 
-    for file_path in knowledge_path.glob("**/*"):
+    for file_path in sorted(knowledge_path.glob("**/*")):
         if file_path.is_file() and file_path.suffix.lower() in [".md", ".txt"]:
             try:
                 content = file_path.read_text(encoding="utf-8")
@@ -123,7 +157,6 @@ class _LocalSentenceTransformerEF:
     """
     Offline embedding function wrapper around the locally-cached
     sentence-transformers all-MiniLM-L6-v2 model.
-    Avoids any network calls that DefaultEmbeddingFunction triggers.
     """
     def __init__(self, model_name=EMBEDDING_MODEL):
         from sentence_transformers import SentenceTransformer
@@ -139,7 +172,6 @@ class _LocalSentenceTransformerEF:
         )
         return embeddings.tolist()
 
-
 def ingest_to_chromadb(documents_count, chunks):
     import chromadb
 
@@ -147,11 +179,8 @@ def ingest_to_chromadb(documents_count, chunks):
     print(f"Initializing ChromaDB persistent client at: {VECTOR_STORE_DIR}")
 
     client = chromadb.PersistentClient(path=VECTOR_STORE_DIR)
-
-    # Use the locally cached sentence-transformers model (no download needed)
     local_ef = _LocalSentenceTransformerEF(EMBEDDING_MODEL)
 
-    # Recreate collection cleanly on ingestion rebuild
     try:
         client.delete_collection(name=COLLECTION_NAME)
         print(f"Cleared existing collection: '{COLLECTION_NAME}'")
@@ -170,41 +199,34 @@ def ingest_to_chromadb(documents_count, chunks):
 
     ids = [c["id"] for c in chunks]
     documents = [c["text"] for c in chunks]
-    # Include any additional metadata discovered during chunking (mandi, commodity, field_id, snapshot_date, ndvi_mean_pct)
-    metadatas = []
-    for c in chunks:
-        md = {
-            "source": c.get("source"),
-            "category": c.get("category"),
-            "crop": c.get("crop"),
-            "topic": c.get("topic"),
+    metadatas = [
+        {
+            "source": c["source"],
+            "category": c["category"],
+            "crop": c["crop"],
+            "topic": c["topic"],
         }
-        # copy any extra keys
-        for key in ['mandi', 'commodity', 'snapshot_date', 'field_id', 'ndvi_mean_pct']:
-            if key in c:
-                md[key] = c[key]
-        metadatas.append(md)
+        for c in chunks
+    ]
 
-    print(f"Generating embeddings and indexing {len(chunks)} chunks into ChromaDB...")
-    collection.add(
-        ids=ids,
-        documents=documents,
-        metadatas=metadatas,
-    )
+    print(f"Generating embeddings and indexing {len(chunks)} fine-grained chunks into ChromaDB...")
+    
+    # Batch add
+    batch_size = 50
+    for i in range(0, len(chunks), batch_size):
+        collection.add(
+            ids=ids[i:i+batch_size],
+            documents=documents[i:i+batch_size],
+            metadatas=metadatas[i:i+batch_size],
+        )
 
     stored_count = collection.count()
 
     print("\n==================================================")
     print("  AGRISIGHT VECTOR DB INGESTION SUCCESSFUL")
     print("==================================================")
-    print(f"Knowledge directory:      {KNOWLEDGE_DIR}")
-    print(f"Vector store path:        {VECTOR_STORE_DIR}")
-    print(f"Collection name:          {COLLECTION_NAME}")
-    print(f"Embedding model:          {EMBEDDING_MODEL} (Default ONNX MiniLM-L6-v2)")
-    print("--------------------------------------------------")
     print(f"Documents processed:      {documents_count}")
-    print(f"Chunks created:           {len(chunks)}")
-    print(f"Embeddings generated:     {len(chunks)}")
+    print(f"Fine-grained chunks:      {len(chunks)}")
     print(f"Vectors stored in Chroma: {stored_count}")
     print("==================================================\n")
 

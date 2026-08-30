@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -14,11 +15,9 @@ from rag.config import (
     EMBEDDING_MODEL,
 )
 
-# ── Lazy-loaded local embedding model (shared across all retriever instances) ─
 _embedding_model = None
 
 def _get_embedding_model():
-    """Load the sentence-transformers model once and reuse it."""
     global _embedding_model
     if _embedding_model is None:
         from sentence_transformers import SentenceTransformer
@@ -27,6 +26,39 @@ def _get_embedding_model():
         print("[VectorRetriever] Embedding model ready")
     return _embedding_model
 
+CROPS_MAP = {
+    "wheat": ["wheat", "gehun", "triticum", "yellow rust", "stripe rust", "karnal bunt"],
+    "rice": ["rice", "paddy", "dhan", "oryza", "blast", "khaira"],
+    "tomato": ["tomato", "tamatar", "lycopersicum", "early blight", "late blight", "curl virus"],
+    "cotton": ["cotton", "kapas", "bollworm", "pink bollworm", "whitefly"],
+    "maize": ["maize", "corn", "makka", "fall armyworm"],
+    "groundnut": ["groundnut", "peanut", "mungfali", "tikka"],
+    "mustard": ["mustard", "sarson", "rapeseed"],
+    "pulses": ["gram", "chana", "chickpea", "moong", "urad", "tur", "arhar", "lentil", "dal"],
+}
+
+CATEGORY_MAP = {
+    "diseases": ["disease", "symptom", "blight", "blast", "rust", "rot", "wilt", "canker", "virus", "fungus", "fungicide", "cure", "treat", "control", "yellowing"],
+    "pests": ["pest", "insect", "borer", "bollworm", "whitefly", "aphid", "caterpillar", "bug", "spray", "trap"],
+    "fertilizers": ["fertilizer", "npk", "urea", "dap", "mop", "nitrogen", "phosphorus", "potash", "zinc", "nutrient", "dose", "manure", "deficiency"],
+    "irrigation": ["irrigation", "water", "drip", "sprinkler", "moisture", "drainage", "awd", "flood"],
+    "government": ["scheme", "pmfby", "pm-kisan", "insurance", "subsidy", "claim", "soil health card", "kcc", "portal", "yojana"],
+    "crops": ["season", "plant", "sow", "variety", "hybrid", "spacing", "kharif", "rabi", "zaid", "harvest", "grow"],
+}
+
+def extract_query_entities(query):
+    q = query.lower()
+    matched_crops = []
+    for crop, synonyms in CROPS_MAP.items():
+        if any(re.search(r'\b' + re.escape(syn) + r'\b', q) for syn in synonyms):
+            matched_crops.append(crop)
+
+    matched_cats = []
+    for cat, synonyms in CATEGORY_MAP.items():
+        if any(re.search(r'\b' + re.escape(syn) + r'\b', q) for syn in synonyms):
+            matched_cats.append(cat)
+
+    return matched_crops, matched_cats
 
 class VectorRetriever:
     def __init__(self, vector_store_dir=VECTOR_STORE_DIR, collection_name=COLLECTION_NAME):
@@ -51,44 +83,25 @@ class VectorRetriever:
             print(f"[VectorRetriever] Initialization note: {e}")
             self.collection = None
 
-    # ──────────────────────────────────────────────────────────────────────────
-    # PRIMARY: Semantic vector search via ChromaDB
-    # ──────────────────────────────────────────────────────────────────────────
-
     def search(self, query, top_k=None, threshold=None):
         """
-        Retrieve the most semantically relevant chunks for *query*.
-
-        1. Uses ChromaDB's built-in embedding + HNSW cosine search when the
-           collection is available (proper RAG).
-        2. Falls back to a lightweight SQLite keyword scan only when the
-           collection has not been initialised yet (e.g. before first ingest).
+        Hybrid Semantic Search with Keyword Re-ranking & Entity Boosting:
+        1. Queries ChromaDB for top 12 semantic candidates.
+        2. Re-ranks candidates based on exact crop matching, category matching, and keyword coverage.
+        3. Returns top_k highest precision chunks.
         """
         top_k = top_k or DEFAULT_TOP_K
-        threshold = threshold if threshold is not None else SIMILARITY_THRESHOLD
+        threshold = threshold if threshold is not None else 0.20
 
         if not query or not query.strip():
             return []
 
-        # ── Primary path: real semantic search ──────────────────────────────
         if self.collection is not None:
-            return self._chromadb_semantic_search(query, top_k, threshold)
+            return self._hybrid_semantic_search(query, top_k, threshold)
 
-        # ── Fallback: SQLite keyword scan (pre-ingest only) ──────────────────
-        print("[VectorRetriever] Collection not ready — using SQLite keyword fallback")
         return self._sqlite_keyword_fallback(query, top_k)
 
-    def _chromadb_semantic_search(self, query, top_k, similarity_threshold):
-        """
-        Use ChromaDB's .query() for genuine cosine-similarity retrieval.
-        We embed the query locally (same model as ingestion) and pass
-        pre-computed embeddings via query_embeddings= so ChromaDB never
-        triggers its own ONNX model downloader.
-
-        ChromaDB returns distances in [0, 2] for cosine space;
-        distance = 0 means identical, distance = 2 means opposite.
-        We convert: similarity = 1 - (distance / 2)  → range [0, 1].
-        """
+    def _hybrid_semantic_search(self, query, top_k, similarity_threshold):
         try:
             model = _get_embedding_model()
             query_embedding = model.encode(
@@ -97,54 +110,91 @@ class VectorRetriever:
                 show_progress_bar=False,
             ).tolist()
 
+            # Retrieve larger candidate pool (top 15) for re-ranking
+            n_candidates = min(15, self.collection.count() or 15)
             results = self.collection.query(
                 query_embeddings=query_embedding,
-                n_results=min(top_k, self.collection.count() or top_k),
+                n_results=n_candidates,
                 include=["documents", "metadatas", "distances"],
             )
 
-            retrieved = []
             documents  = results.get("documents",  [[]])[0]
             metadatas  = results.get("metadatas",  [[]])[0]
             distances  = results.get("distances",  [[]])[0]
             ids        = results.get("ids",        [[]])[0]
 
+            query_crops, query_cats = extract_query_entities(query)
+            query_keywords = [w.lower() for w in re.findall(r'\b[a-zA-Z]{3,}\b', query) if w.lower() not in [
+                "what", "when", "where", "which", "how", "should", "could", "would", "about", "your", "with", "this", "that"
+            ]]
+
+            scored_candidates = []
             for doc, meta, dist, cid in zip(documents, metadatas, distances, ids):
-                # Convert ChromaDB cosine distance → similarity score [0, 1]
-                similarity = max(0.0, 1.0 - dist / 2.0)
+                # 1. Cosine similarity score [0, 1]
+                dense_similarity = max(0.0, 1.0 - dist / 2.0)
 
-                if similarity < similarity_threshold:
-                    continue  # below quality threshold
+                doc_lower = doc.lower()
+                chunk_crop = meta.get("crop", "general").lower()
+                chunk_cat = meta.get("category", "general").lower()
+                topic_lower = meta.get("topic", "").lower()
 
-                retrieved.append({
+                # 2. Keyword Match Ratio
+                matched_kw_count = sum(1 for kw in query_keywords if kw in doc_lower or kw in topic_lower)
+                keyword_score = matched_kw_count / max(1, len(query_keywords))
+
+                # 3. Entity & Crop Matching Boost
+                crop_boost = 0.0
+                if query_crops:
+                    if chunk_crop in query_crops:
+                        crop_boost = 0.25  # Big boost for exact crop match
+                    elif chunk_crop != "general" and not any(qc in chunk_crop for qc in query_crops):
+                        crop_boost = -0.30 # Penalize mismatched specific crops (e.g. rice when asking about wheat)
+
+                # 4. Category Match Boost
+                cat_boost = 0.0
+                if query_cats and chunk_cat in query_cats:
+                    cat_boost = 0.15
+
+                # 5. Composite Final Score
+                final_score = (0.50 * dense_similarity) + (0.25 * keyword_score) + crop_boost + cat_boost
+                final_score = round(max(0.0, min(1.0, final_score)), 4)
+
+                if final_score < similarity_threshold:
+                    continue
+
+                scored_candidates.append({
                     "id":       str(cid),
                     "source":   meta.get("source",   "knowledge_base"),
-                    "category": meta.get("category", "general"),
-                    "crop":     meta.get("crop",      "general"),
+                    "category": chunk_cat,
+                    "crop":     chunk_crop,
                     "topic":    meta.get("topic",     "General"),
                     "text":     doc,
-                    "score":    round(similarity, 4),
+                    "score":    final_score,
+                    "dense_score": round(dense_similarity, 4),
                     "distance": round(dist, 4),
                 })
 
-            print(f"[VectorRetriever] Semantic search returned {len(retrieved)} results "
-                  f"(threshold={similarity_threshold})")
-            return retrieved
+            # Sort by re-ranked composite score
+            scored_candidates.sort(key=lambda x: x["score"], reverse=True)
+
+            # Deduplicate similar chunks from same document section
+            unique_results = []
+            seen_topics = set()
+            for cand in scored_candidates:
+                key = f"{cand['source']}::{cand['topic']}"
+                if key not in seen_topics or len(unique_results) < top_k:
+                    seen_topics.add(key)
+                    unique_results.append(cand)
+                if len(unique_results) >= top_k:
+                    break
+
+            return unique_results
 
         except Exception as e:
-            print(f"[VectorRetriever] Semantic search error: {e}")
+            print(f"[VectorRetriever] Hybrid search error: {e}")
             return []
 
-    # ──────────────────────────────────────────────────────────────────────────
-    # FALLBACK: Raw SQLite keyword scan (used only when collection is absent)
-    # ──────────────────────────────────────────────────────────────────────────
-
     def _sqlite_keyword_fallback(self, query, top_k=3):
-        """
-        Last-resort keyword search against ChromaDB's SQLite backing store.
-        Only triggered when the ChromaDB collection object is unavailable
-        (i.e. the vector store has never been ingested).
-        """
         import sqlite3
         db_path = os.path.join(self.vector_store_dir, "chroma.sqlite3")
         if not os.path.exists(db_path):
@@ -176,15 +226,14 @@ class VectorRetriever:
                 )
                 src    = cur.fetchone()
                 source = src[0] if src else "knowledge_base"
-                full_text = self._extract_knowledge_text(source, topic, keywords)
                 retrieved.append({
                     "id":       str(cid),
                     "source":   source,
                     "category": "general",
                     "crop":     "general",
                     "topic":    topic,
-                    "text":     full_text,
-                    "score":    0.50,   # arbitrary low score — not a real similarity
+                    "text":     f"Topic: {topic} from {source}",
+                    "score":    0.50,
                     "distance": 1.00,
                 })
             conn.close()
@@ -194,50 +243,21 @@ class VectorRetriever:
             print(f"[VectorRetriever] SQLite keyword fallback error: {e}")
             return []
 
-    def _extract_knowledge_text(self, source, topic, keywords):
-        """Read the source file and pull the most relevant section."""
-        try:
-            file_path = BASE_DIR / source
-            if not file_path.exists():
-                alt = BASE_DIR / "knowledge" / source
-                if alt.exists():
-                    file_path = alt
-                else:
-                    return f"Topic: {topic} (Source: {source})"
-
-            content  = file_path.read_text(encoding="utf-8")
-            sections = content.split("##")
-            for sec in sections:
-                if topic.lower() in sec.lower() or any(k in sec.lower() for k in keywords):
-                    clean = sec.strip()
-                    if len(clean) > 40:
-                        return clean
-
-            return content[:500].strip()
-        except Exception:
-            return f"Topic: {topic} (Source: {source})"
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# CLI entry point for quick testing
-# ──────────────────────────────────────────────────────────────────────────────
-
 def main():
     if len(sys.argv) > 1:
         query = " ".join(sys.argv[1:])
     else:
-        query = "Why are my rice leaves turning yellow?"
+        query = "How much urea and DAP should I apply for wheat crop?"
 
     print(f"\nQuerying ChromaDB for: '{query}'")
     retriever = VectorRetriever()
     results   = retriever.search(query, top_k=3)
 
-    print(f"\nRetrieved {len(results)} relevant chunks:\n")
+    print(f"\nRetrieved {len(results)} high-precision chunks:\n")
     for r in results:
-        print(f"  [Score: {r['score']} | Dist: {r['distance']:.4f}] "
+        print(f"  [Score: {r['score']} | Dense: {r.get('dense_score', 0):.3f}] "
               f"{r['source']} ({r['crop']}) -> \"{r['topic']}\"")
-        print(f"  Text: {r['text'][:120]}...\n")
-
+        print(f"  Text: {r['text'][:140]}...\n")
 
 if __name__ == "__main__":
     main()
