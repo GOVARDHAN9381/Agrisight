@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════════════════
 
 import { getFallbackResult, getFallbackForCrop } from './plantHealthFallback'
+import { queryClientKnowledge } from './clientRAG'
 
 const OLLAMA_BASE = '/ollama'
 const MODELS_PREFERENCE = ['gemma3:4b', 'gemma4:latest']
@@ -78,9 +79,15 @@ function getSeasonalAdvisory() {
 }
 
 function processClientRAG(query, context = {}) {
-  const q = query.toLowerCase()
+  // 1. Dynamic Search Index for ANY User Input Query
+  const dynamicMatch = queryClientKnowledge(query)
+  if (dynamicMatch) {
+    return dynamicMatch
+  }
 
-  // 1. Seasonal Crop Planning Question
+  const q = (query || '').toLowerCase()
+
+  // 2. Seasonal Crop Planning Question
   if (q.includes('season') || q.includes('plant') || q.includes('grow') || q.includes('sow') || q.includes('crop') || q.includes('what to')) {
     const s = getSeasonalAdvisory()
     return (
